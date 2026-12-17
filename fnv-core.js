@@ -341,6 +341,9 @@
       if (data[headOffset] === PIPE) walked++;
       headOffset++;
     }
+    // The File Location Table starts at this walked position: its first
+    // stored uint32 is the formIDArray value read below.
+    o.fltOffset = headOffset;
     // Misnomer kept from C#: size_formid is an absolute file offset (the
     // offset of the FormID table count field), not a size.
     o.sizeFormid = convToInt32(bytePeice(data, headOffset, 0x4), false);
@@ -566,6 +569,139 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * File Location Table and change form structure inspection           *
+   *                                                                    *
+   * This is the game-side structure our anchor scanner otherwise does  *
+   * not read: the FLT holds stored absolute offsets and counts, and    *
+   * every change form carries its own stored data length. Insertion    *
+   * work must account for both, so this walk verifies them explicitly. *
+   * parseSave does NOT depend on this; it is called only by code that  *
+   * needs the full structural accounting.                              *
+   * ------------------------------------------------------------------ */
+
+  function readUint32LE(data, offset) {
+    return new DataView(data.buffer, data.byteOffset, data.byteLength)
+      .getUint32(offset, true);
+  }
+
+  function inspectStructure(save) {
+    if (!save || !save.bytes || !save.offsets) {
+      throw new Error('FNVCore.inspectStructure: invalid save object');
+    }
+    var data = save.bytes;
+    var fltOffset = save.offsets.fltOffset;
+    if (typeof fltOffset !== 'number' || fltOffset < 0) {
+      throw new Error('FNVCore.inspectStructure: save has no FLT offset');
+    }
+    if (fltOffset + 32 > data.length) {
+      throw new Error('FNVCore.inspectStructure: truncated file, ' +
+        'File Location Table runs past end of file');
+    }
+    var flt = {
+      formIDArray: readUint32LE(data, fltOffset + 0),
+      history: readUint32LE(data, fltOffset + 4),
+      globalData1: readUint32LE(data, fltOffset + 8),
+      changeForms: readUint32LE(data, fltOffset + 12),
+      globalData2: readUint32LE(data, fltOffset + 16),
+      globalData1Count: readUint32LE(data, fltOffset + 20),
+      globalData2Count: readUint32LE(data, fltOffset + 24),
+      changeFormCount: readUint32LE(data, fltOffset + 28)
+    };
+
+    var forms = [];
+    var pos = flt.changeForms;
+    for (var i = 0; i < flt.changeFormCount; i++) {
+      var offset = pos;
+      // Header minimum: RefID 3, flags 4, type 1, version 1, length 1.
+      if (offset + 10 > data.length) {
+        throw new Error('FNVCore.inspectStructure: truncated file, ' +
+          'change form ' + i + ' header runs past end of file');
+      }
+      var refId = (data[offset] << 16) | (data[offset + 1] << 8) |
+        data[offset + 2];
+      var flags = readUint32LE(data, offset + 3);
+      var typeByte = data[offset + 7];
+      var lengthSelector = typeByte >> 6;
+      if (lengthSelector === 3) {
+        throw new Error('FNVCore.inspectStructure: invalid length ' +
+          'selector 3 in change form ' + i + ' at offset ' + offset);
+      }
+      var lengthFieldSize = [1, 2, 4][lengthSelector];
+      var version = data[offset + 8];
+      var lengthFieldOffset = offset + 9;
+      if (lengthFieldOffset + lengthFieldSize > data.length) {
+        throw new Error('FNVCore.inspectStructure: truncated file, ' +
+          'change form ' + i + ' length field runs past end of file');
+      }
+      var dataLength;
+      if (lengthFieldSize === 1) {
+        dataLength = data[lengthFieldOffset];
+      } else if (lengthFieldSize === 2) {
+        dataLength = new DataView(data.buffer, data.byteOffset,
+          data.byteLength).getUint16(lengthFieldOffset, true);
+      } else {
+        dataLength = readUint32LE(data, lengthFieldOffset);
+      }
+      var dataStart = lengthFieldOffset + lengthFieldSize;
+      var dataEnd = dataStart + dataLength;
+      if (dataEnd > data.length) {
+        throw new Error('FNVCore.inspectStructure: truncated file, ' +
+          'change form ' + i + ' data runs past end of file');
+      }
+      forms.push({
+        index: i,
+        offset: offset,
+        refId: refId,
+        flags: flags,
+        typeByte: typeByte,
+        saveType: typeByte & 0x3F,
+        version: version,
+        lengthSelector: lengthSelector,
+        lengthFieldOffset: lengthFieldOffset,
+        lengthFieldSize: lengthFieldSize,
+        dataLength: dataLength,
+        dataStart: dataStart,
+        dataEnd: dataEnd
+      });
+      pos = dataEnd;
+    }
+    var walkEnd = pos;
+    if (walkEnd !== flt.globalData2) {
+      throw new Error('FNVCore.inspectStructure: change form walk ended ' +
+        'at ' + walkEnd + ', expected the Global Data Table 2 offset ' +
+        flt.globalData2);
+    }
+
+    if (!save.inventory) {
+      throw new Error('FNVCore.inspectStructure: save has no inventory anchors');
+    }
+    var firstItem = save.inventory.firstItem;
+    var endItem = save.inventory.endItem;
+    var containing = [];
+    for (var f = 0; f < forms.length; f++) {
+      if (forms[f].dataStart <= firstItem && endItem <= forms[f].dataEnd) {
+        containing.push(forms[f]);
+      }
+    }
+    if (containing.length === 0) {
+      throw new Error('FNVCore.inspectStructure: no change form contains ' +
+        'the inventory slice [' + firstItem + ', ' + endItem + ']');
+    }
+    if (containing.length > 1) {
+      throw new Error('FNVCore.inspectStructure: ambiguous change form ' +
+        'for the inventory slice, ' + containing.length + ' forms contain it');
+    }
+
+    return {
+      fltOffset: fltOffset,
+      flt: flt,
+      forms: forms,
+      walkEnd: walkEnd,
+      playerForm: containing[0]
+    };
+  }
+
+  /* ------------------------------------------------------------------ *
    * Public API                                                         *
    * ------------------------------------------------------------------ */
 
@@ -733,7 +869,8 @@
     detectKind: detectKind,
     parseSave: parseSave,
     applyEdits: applyEdits,
-    serializeSave: serializeSave
+    serializeSave: serializeSave,
+    inspectStructure: inspectStructure
   };
 
   if (typeof module !== 'undefined' && module.exports) {

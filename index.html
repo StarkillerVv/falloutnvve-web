@@ -38,6 +38,9 @@
   button.secondary { background: #3a3d42; }
   button:disabled { opacity: 0.5; cursor: default; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+  .add-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+  .add-row label { font-size: 0.9rem; color: #c9c9c9; }
+  .add-row select { flex: 1; min-width: 200px; padding: 8px; border-radius: 6px; border: 1px solid #4a4d52; background: #121316; color: #fff; font-size: 1rem; }
   footer { color: #9aa0a6; font-size: 0.88rem; border-top: 1px solid #33353a; margin-top: 22px; padding-top: 12px; }
   .hidden { display: none !important; }
 </style>
@@ -103,6 +106,12 @@
         </table>
       </div>
       <p class="note" id="inventoryTrunc"></p>
+      <div class="add-row">
+        <label for="addItemSelect">Add item</label>
+        <select id="addItemSelect" disabled></select>
+        <button type="button" id="addItemBtn" disabled>Add</button>
+      </div>
+      <p class="note" id="addItemNote">Item insertion is experimental. Load a save first.</p>
     </section>
 
     <div class="actions">
@@ -176,6 +185,67 @@
   var currentItems = [];
   var renderedItems = [];
   var specialCorrupt = false;
+  var currentDb = null;
+
+  var addItemSelect = document.getElementById("addItemSelect");
+  var addItemBtn = document.getElementById("addItemBtn");
+  var addItemNote = document.getElementById("addItemNote");
+
+  var INSERTION_NOTE = "Item insertion is experimental. This first version can only add simple consumables that this save already knows about, one at a time. A new item starts with quantity 1, and you can raise it with the quantity box afterwards. Back up your save first.";
+
+  function disableAddControls(reason) {
+    if (addItemSelect) {
+      addItemSelect.innerHTML = "";
+      addItemSelect.disabled = true;
+    }
+    if (addItemBtn) addItemBtn.disabled = true;
+    if (addItemNote && reason) addItemNote.textContent = reason;
+  }
+
+  function buildAddDropdown() {
+    if (!currentSave) {
+      disableAddControls("Item insertion is experimental. Load a save first.");
+      return;
+    }
+    if (!currentDb) {
+      disableAddControls("Item insertion is unavailable because the item database (itemdb.json) could not be loaded, so no eligible items can be listed.");
+      return;
+    }
+    if (!window.FNVInventory || typeof window.FNVInventory.listInsertableItems !== "function") {
+      disableAddControls("Item insertion is unavailable because the inventory module did not load.");
+      return;
+    }
+    var list;
+    try {
+      list = window.FNVInventory.listInsertableItems(currentSave, currentDb) || [];
+    } catch (e) {
+      disableAddControls("Item insertion is unavailable: " + (e && e.message ? e.message : String(e)));
+      return;
+    }
+    if (!list.length) {
+      disableAddControls("No items are eligible for insertion in this save. Only simple consumables that the save already knows about, that are not already in the inventory, and that have a usable template record can be added.");
+      return;
+    }
+    addItemSelect.innerHTML = "";
+    var groups = {};
+    var groupOrder = [];
+    list.forEach(function (entry) {
+      var cat = entry.category || entry.type || "ALCH";
+      if (!groups[cat]) {
+        groups[cat] = document.createElement("optgroup");
+        groups[cat].label = (cat === "ALCH") ? "ALCH - Consumables" : cat;
+        groupOrder.push(cat);
+      }
+      var opt = document.createElement("option");
+      opt.value = String(entry.fid);
+      opt.textContent = String(entry.name) + " (" + fidHex(entry.fid) + ")";
+      groups[cat].appendChild(opt);
+    });
+    groupOrder.forEach(function (cat) { addItemSelect.appendChild(groups[cat]); });
+    addItemSelect.disabled = false;
+    addItemBtn.disabled = false;
+    addItemNote.textContent = INSERTION_NOTE;
+  }
 
   function showMessage(text, kind) {
     messageEl.textContent = text;
@@ -351,6 +421,8 @@
   function loadInventory(save) {
     currentItems = [];
     renderedItems = [];
+    currentDb = null;
+    disableAddControls("Loading the item database...");
     if (!window.FNVInventory || typeof window.FNVInventory.parseInventory !== "function") {
       inventorySection.classList.add("hidden");
       return;
@@ -364,6 +436,7 @@
     } catch (e) {
       document.getElementById("inventoryNote").textContent = "Inventory could not be read: " + (e && e.message ? e.message : String(e));
       document.getElementById("inventoryTable").classList.add("hidden");
+      disableAddControls("Item insertion is unavailable because the inventory could not be read.");
       return;
     }
     currentItems = items;
@@ -374,6 +447,7 @@
       if (!res.ok) throw new Error("HTTP " + res.status);
       return res.json();
     }).then(function (db) {
+      currentDb = db || null;
       var namesLoaded = false;
       try {
         if (db && typeof window.FNVInventory.resolveNames === "function") {
@@ -382,8 +456,11 @@
         }
       } catch (e) { namesLoaded = false; }
       renderInventory(currentItems, namesLoaded);
+      buildAddDropdown();
     }).catch(function () {
+      currentDb = null;
       renderInventory(currentItems, false);
+      disableAddControls("Item insertion is unavailable because the item database (itemdb.json) could not be loaded, so no eligible items can be listed.");
     });
   }
 
@@ -393,6 +470,8 @@
     currentItems = [];
     renderedItems = [];
     specialCorrupt = false;
+    currentDb = null;
+    disableAddControls("Item insertion is experimental. Load a save first.");
     editorEl.classList.add("hidden");
     fileInput.value = "";
     clearMessage();
@@ -476,6 +555,96 @@
   document.addEventListener("drop", function (e) { e.preventDefault(); });
 
   document.getElementById("resetBtn").addEventListener("click", resetAll);
+
+  addItemBtn.addEventListener("click", function () {
+    if (!currentSave || !currentDb) return;
+    if (!window.FNVInventory || typeof window.FNVInventory.insertItem !== "function") {
+      showMessage("The item could not be added: the inventory module did not load.", "error");
+      return;
+    }
+    var chosenFid = parseInt(addItemSelect.value, 10);
+    if (!isFinite(chosenFid)) {
+      showMessage("The item could not be added: no item is selected.", "error");
+      return;
+    }
+    try {
+      // Work on a scratch save so a failed insertion leaves the current
+      // save and the screen exactly as they were. First a fresh parse of
+      // the current bytes, then the on-screen edits materialized onto it.
+      var scratchSave = window.FNVCore.parseSave(currentSave.bytes);
+
+      var special = null;
+      if (!specialCorrupt) {
+        special = [];
+        for (var i = 0; i < 7; i++) {
+          special.push(numVal(document.getElementById("special-" + i).value));
+        }
+      }
+      var skills = {};
+      SKILL_FIELDS.forEach(function (f) {
+        skills[f[0]] = numVal(document.getElementById("skill-" + f[0]).value);
+      });
+      var stats = {};
+      var xp = 0;
+      STAT_FIELDS.forEach(function (f) {
+        var v = numVal(document.getElementById("stat-" + f[0]).value);
+        if (f[0] === "xp") xp = v; else stats[f[0]] = v;
+      });
+      var edits = { skills: skills, stats: stats, xp: xp };
+      // Same SPECIAL-corrupt exclusion as the download handler: when the
+      // SPECIAL data looked corrupt, it is left out of the edits entirely.
+      if (special !== null) edits.special = special;
+      if (typeof window.FNVCore.applyEdits === "function") {
+        window.FNVCore.applyEdits(scratchSave, edits);
+      }
+
+      // Inventory quantity and condition edits, by rendered row index,
+      // applied onto a fresh parse of the scratch save inventory. The -1
+      // sentinels are honoured: such records have no such field to write.
+      if (renderedItems.length) {
+        var scratchItems = window.FNVInventory.parseInventory(scratchSave) || [];
+        var inputs = document.querySelectorAll("#inventoryBody input");
+        var byRow = {};
+        inputs.forEach(function (inp) {
+          var r = inp.getAttribute("data-row");
+          if (!byRow[r]) byRow[r] = {};
+          byRow[r][inp.getAttribute("data-kind")] = inp.value;
+        });
+        Object.keys(byRow).forEach(function (r) {
+          var rowIdx = Number(r);
+          var rendered = renderedItems[rowIdx];
+          var target = scratchItems[rowIdx];
+          if (!rendered || !target) return;
+          var vals = byRow[r];
+          var displayName = rendered.name ? String(rendered.name) : fidHex(rendered.fid);
+          if (rendered.qty !== -1 && vals.qty !== undefined && typeof window.FNVInventory.setItemQty === "function") {
+            var q = parseInt(vals.qty, 10);
+            if (isFinite(q) && q !== numVal(rendered.qty)) {
+              if (window.FNVInventory.setItemQty(scratchSave, target, q) === false) {
+                throw new Error("the quantity edit for " + displayName + " could not be applied");
+              }
+            }
+          }
+          if (rendered.condition !== -1 && vals.condition !== undefined && typeof window.FNVInventory.setItemCondition === "function") {
+            var c = Math.trunc(Number(vals.condition));
+            if (isFinite(c) && c !== Math.trunc(Number(rendered.condition))) {
+              if (window.FNVInventory.setItemCondition(scratchSave, target, c) === false) {
+                throw new Error("the condition edit for " + displayName + " could not be applied");
+              }
+            }
+          }
+        });
+      }
+
+      var result = window.FNVInventory.insertItem(scratchSave, currentDb, chosenFid);
+      currentSave = window.FNVCore.parseSave(result.bytes);
+      buildEditor(currentSave);
+      loadInventory(currentSave);
+      showMessage("Added " + String(result.item.name) + " with quantity 1. Download the edited save to keep this change, and keep a backup of your original save.", "info");
+    } catch (e) {
+      showMessage("The item could not be added: " + (e && e.message ? e.message : String(e)), "error");
+    }
+  });
 
   document.getElementById("downloadBtn").addEventListener("click", function () {
     if (!currentSave) return;

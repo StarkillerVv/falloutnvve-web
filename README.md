@@ -21,6 +21,7 @@ This tool is experimental. Back up your original save before editing, and keep t
    - Skills (Barter, Energy Weapons, Explosives, Guns, Lockpick, Medicine, Melee Weapons, Repair, Science, Sneak, Speech, Survival, Unarmed)
    - Stats: XP, Carry Weight, Health (HP), Action Points (AP), Damage Resistance, Radiation Resistance, Karma, Critical Chance, Speed, Reload Speed, Throwing, Player Size, Dehydration (H2O), Sleep Deprivation, Damage Threshold (DT)
    - Inventory: item quantities and conditions. Rows you change are highlighted.
+   - Inventory, experimental item insertion: at the end of the item list, pick an item from the drop down menu and click Add. Only eligible items are listed (see the Notes below). A new item is inserted at the end of the inventory with quantity 1, and you can raise its quantity with the quantity box afterwards.
 6. Click "Download edited save". The edited file downloads under the same filename as the file you dropped in.
 7. Copy the downloaded file back to the same folder on the SD card, replacing the original `save.dat` (your backup is your way back if anything goes wrong), then launch the game and load the save.
 
@@ -29,12 +30,14 @@ Notes:
 - The page only accepts raw saves. A raw save starts with `FO3SAVEGAME`.
 - If you drop an Xbox 360 container (STFS, starting with `CON `, `LIVE` or `PIRS`) the page will say so and will not edit it. Extract the raw `savegame.dat` from the container first, for example with Horizon, then drop the extracted file.
 - Item names come from `itemdb.json`, which the page loads only after a save is loaded. If that file cannot be loaded, the stats editor still works in full, and inventory items are shown by FormID so quantities and conditions can still be edited.
+- Item insertion is experimental. It only offers simple consumables that are already registered in the save being edited and that are not already in the inventory, because this first version does not add new entries to the save's FormID table. Before the page offers an inserted result, the edited bytes pass a full structural verification: the stored offsets and lengths that point past the inventory are checked, the change form structure is walked end to end, and the inventory is re-parsed to confirm every existing item is unchanged and the new item is present. Even so, back up your original save first and keep that backup until the edited save has loaded and played correctly in game.
 
 ## What is included
 
 - `index.html` - the page itself (plain HTML, CSS and vanilla JavaScript, no frameworks and no external resources).
 - `fnv-core.js` - the save parser and writer: file detection, header, S.P.E.C.I.A.L., skills, stats and XP.
-- `fnv-inventory.js` - the inventory parser, plus quantity and condition editing.
+- `fnv-inventory.js` - the inventory parser, plus quantity and condition editing and the experimental item insertion described above.
+- `fnv-core.js` also carries the structural inspection used by insertion: it reads the save's File Location Table and walks every change form by its stored length.
 - `itemdb.json` - item names and types used to label inventory rows.
 - `LICENSE` - the license for this tool.
 - `.nojekyll` - an empty marker file so GitHub Pages serves the files as-is.

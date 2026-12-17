@@ -193,7 +193,9 @@
             fid: table[sid],
             qty: idata[1],
             condition: idata[2],
-            cdn: idata[2]
+            cdn: idata[2],
+            length: tokens[x + 1] - tokens[x],
+            endOffset: firstItem + tokens[x + 1]
           });
         }
       }
@@ -386,6 +388,448 @@
     return items;
   }
 
+  // ---------------------------------------------------------------------
+  // True item insertion.
+  //
+  // Inserting a record grows the file, so the stored values that point
+  // past the inventory must move with it. The adjustment set, derived
+  // from the game-side structure, is: the File Location Table offsets
+  // for formIDArray, history and globalData2 each grow by the record
+  // length, and the stored data length of the change form that contains
+  // the inventory (the player form) grows by the same amount. No FormID
+  // table entry is added: only items already registered in the save are
+  // eligible. insertItem verifies the mutated bytes in full before it
+  // returns anything, and it never mutates the input save.
+  // ---------------------------------------------------------------------
+
+  function getCore() {
+    if (global && global.FNVCore) return global.FNVCore;
+    if (typeof globalThis !== 'undefined' && globalThis.FNVCore) {
+      return globalThis.FNVCore;
+    }
+    return null;
+  }
+
+  function normalizeFid(fid) {
+    if (typeof fid === 'number') {
+      if (!isFinite(fid)) return null;
+      return Math.trunc(fid) >>> 0;
+    }
+    if (typeof fid === 'string') {
+      var s = fid.trim();
+      if (/^0x[0-9a-f]+$/i.test(s)) return parseInt(s.slice(2), 16) >>> 0;
+      if (/^[0-9a-f]{8}$/i.test(s)) return parseInt(s, 16) >>> 0;
+      if (/^[0-9a-f]+$/i.test(s) && /[a-f]/i.test(s)) {
+        return parseInt(s, 16) >>> 0;
+      }
+      if (/^[0-9]+$/.test(s)) return parseInt(s, 10) >>> 0;
+    }
+    return null;
+  }
+
+  function readUint32At(bytes, offset) {
+    return dataViewOf(bytes).getUint32(offset, true);
+  }
+
+  function writeUint32At(bytes, offset, value) {
+    dataViewOf(bytes).setUint32(offset, value >>> 0, true);
+  }
+
+  function readLengthFieldAt(bytes, offset, size) {
+    if (size === 1) return bytes[offset];
+    if (size === 2) return dataViewOf(bytes).getUint16(offset, true);
+    return dataViewOf(bytes).getUint32(offset, true);
+  }
+
+  function writeLengthFieldAt(bytes, offset, size, value) {
+    if (size === 1) { bytes[offset] = value & 0xFF; return; }
+    if (size === 2) { dataViewOf(bytes).setUint16(offset, value, true); return; }
+    dataViewOf(bytes).setUint32(offset, value >>> 0, true);
+  }
+
+  function inventoryWithNames(save, db) {
+    var items = parseInventory(save);
+    if (db) resolveNames(items, save, db);
+    return items;
+  }
+
+  // The template is an existing simple consumable record the new record
+  // can be cloned from: resolved type ALCH, exactly 11 bytes, with a real
+  // quantity field and no condition. The LAST such record at or before
+  // the insertion point wins.
+  function findTemplate(items, insertionPoint) {
+    var template = null;
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (item.type !== 'ALCH') continue;
+      if (item.length !== 11) continue;
+      if (item.qty === -1) continue;
+      if (item.condition !== -1) continue;
+      var atOrBefore = (typeof item.endOffset === 'number')
+        ? item.endOffset <= insertionPoint
+        : item.offset < insertionPoint;
+      if (!atOrBefore) continue;
+      template = item;
+    }
+    return template;
+  }
+
+  // listInsertableItems(save, db) -> [{ fid, sid, name, type, category }]
+  // Only simple consumables (database type exactly ALCH) whose FormID is
+  // already registered in this save's FormID table, which are not already
+  // in the inventory, and for which a usable template record exists.
+  function listInsertableItems(save, db) {
+    if (!save || !save.bytes || !save.formid || !save.formid.table || !db) {
+      return [];
+    }
+    var items = inventoryWithNames(save, db);
+    var insertionPoint = (save.inventory && save.inventory.endItem != null)
+      ? save.inventory.endItem : null;
+    if (insertionPoint === null) return [];
+    if (!findTemplate(items, insertionPoint)) return [];
+
+    var existing = {};
+    for (var i = 0; i < items.length; i++) {
+      existing[fidHex(items[i].fid)] = true;
+    }
+    var table = save.formid.table;
+    var entries = buildEntries(db, save.loadOrder);
+    var seen = {};
+    var out = [];
+    for (var e = 0; e < entries.length; e++) {
+      var entry = entries[e];
+      if (!entry || entry.type !== 'ALCH') continue;
+      if (typeof entry.number !== 'string' ||
+          !/^[0-9a-f]{8}$/i.test(entry.number)) continue;
+      var fid = parseInt(entry.number, 16) >>> 0;
+      var hex = fidHex(fid);
+      if (seen[hex]) continue;
+      var sid = -1;
+      for (var s = 1; s < table.length; s++) {
+        if (table[s] === fid) { sid = s; break; }
+      }
+      if (sid <= 0) continue;
+      var sidBytes = [(sid >> 16) & 0xFF, (sid >> 8) & 0xFF, sid & 0xFF];
+      if (sidBytes[0] === PIPE || sidBytes[1] === PIPE ||
+          sidBytes[2] === PIPE) continue;
+      if (existing[hex]) continue;
+      if (!entry.name || entry.name === 'UNKNOWN') continue;
+      seen[hex] = true;
+      out.push({
+        fid: fid,
+        sid: sid,
+        name: entry.name,
+        type: entry.type,
+        category: entry.type
+      });
+    }
+    out.sort(function (a, b) {
+      var an = String(a.name).toLowerCase();
+      var bn = String(b.name).toLowerCase();
+      if (an < bn) return -1;
+      if (an > bn) return 1;
+      return a.fid - b.fid;
+    });
+    return out;
+  }
+
+  function bytesEqualAt(a, aStart, b, bStart, length) {
+    for (var i = 0; i < length; i++) {
+      if (a[aStart + i] !== b[bStart + i]) return false;
+    }
+    return true;
+  }
+
+  function valuesEqual(a, b) {
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (a.length !== b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!valuesEqual(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      var ka = Object.keys(a);
+      var kb = Object.keys(b);
+      if (ka.length !== kb.length) return false;
+      for (var k = 0; k < ka.length; k++) {
+        if (!valuesEqual(a[ka[k]], b[ka[k]])) return false;
+      }
+      return true;
+    }
+    return a === b;
+  }
+
+  // insertItem(save, db, fid) -> { bytes, item, recordLength, insertionPoint }
+  // Pure with respect to the input save: on any failure it throws and
+  // save.bytes is left untouched.
+  function insertItem(save, db, fidInput) {
+    var Core = getCore();
+    if (!Core || typeof Core.parseSave !== 'function' ||
+        typeof Core.inspectStructure !== 'function') {
+      throw new Error('FNVInventory.insertItem: FNVCore with ' +
+        'inspectStructure is not available');
+    }
+    if (!save || !save.bytes) {
+      throw new Error('FNVInventory.insertItem: invalid save object');
+    }
+    var fid = normalizeFid(fidInput);
+    if (fid === null) {
+      throw new Error('FNVInventory.insertItem: invalid FormID');
+    }
+
+    // Re-parse from the input bytes so eligibility and every offset are
+    // recomputed from scratch, and the input save is never mutated.
+    var beforeSave = Core.parseSave(save.bytes);
+    var before = beforeSave.bytes;
+
+    var eligible = listInsertableItems(beforeSave, db);
+    var chosen = null;
+    for (var e = 0; e < eligible.length; e++) {
+      if (eligible[e].fid === fid) { chosen = eligible[e]; break; }
+    }
+    if (!chosen) {
+      throw new Error('FNVInventory.insertItem: item ' + fidHex(fid) +
+        ' is not eligible for insertion (it must be a simple consumable ' +
+        'already registered in this save, not already in the inventory, ' +
+        'with no 0x7C byte in its SID and a usable template record)');
+    }
+    var sid = chosen.sid;
+
+    var insertionPoint = beforeSave.inventory.endItem;
+    var resolvedItems = inventoryWithNames(beforeSave, db);
+    var template = findTemplate(resolvedItems, insertionPoint);
+    if (!template) {
+      throw new Error('FNVInventory.insertItem: no usable template ' +
+        'record (a simple 11 byte ALCH record is required)');
+    }
+    var N = template.length;
+    if (N !== 11) {
+      throw new Error('FNVInventory.insertItem: template record length ' +
+        'is ' + N + ', expected 11');
+    }
+
+    // Clone the template record, then replace the SID and the quantity.
+    // Byte 10 (the extra byte) and the frame bytes come from the template.
+    var record = new Uint8Array(
+      before.subarray(template.offset, template.offset + template.length));
+    record[1] = (sid >> 16) & 0xFF;
+    record[2] = (sid >> 8) & 0xFF;
+    record[3] = sid & 0xFF;
+    new DataView(record.buffer, record.byteOffset, record.byteLength)
+      .setInt32(5, 1, true);
+
+    if (record.length <= 9) {
+      throw new Error('FNVInventory.insertItem: new record is too short');
+    }
+    if (record[0] !== PIPE || record[4] !== PIPE || record[9] !== PIPE) {
+      throw new Error('FNVInventory.insertItem: new record framing is ' +
+        'invalid (bytes 0, 4 and 9 must be 0x7C)');
+    }
+    for (var sb = 1; sb <= 3; sb++) {
+      if (record[sb] === PIPE) {
+        throw new Error('FNVInventory.insertItem: SID contains a 0x7C byte');
+      }
+    }
+    for (var qb = 5; qb <= 8; qb++) {
+      if (record[qb] === PIPE) {
+        throw new Error('FNVInventory.insertItem: quantity contains a ' +
+          '0x7C byte');
+      }
+    }
+
+    var st = Core.inspectStructure(beforeSave);
+    if (st.walkEnd !== st.flt.globalData2) {
+      throw new Error('FNVInventory.insertItem: change form walk does ' +
+        'not end at the Global Data Table 2 offset');
+    }
+    if (!(st.flt.formIDArray > insertionPoint) ||
+        !(st.flt.history > insertionPoint) ||
+        !(st.flt.globalData2 > insertionPoint)) {
+      throw new Error('FNVInventory.insertItem: a File Location Table ' +
+        'offset that must move is not after the insertion point');
+    }
+    var pf = st.playerForm;
+    var newLen = pf.dataLength + N;
+    var lenLimit = pf.lengthSelector === 0 ? 255
+      : pf.lengthSelector === 1 ? 65535 : 0xFFFFFFFF;
+    if (newLen > lenLimit) {
+      throw new Error('FNVInventory.insertItem: player form length ' +
+        newLen + ' does not fit its existing length field width');
+    }
+
+    // Splice the record in at the insertion point.
+    var mutated = new Uint8Array(before.length + N);
+    mutated.set(before.subarray(0, insertionPoint), 0);
+    mutated.set(record, insertionPoint);
+    mutated.set(before.subarray(insertionPoint), insertionPoint + N);
+
+    // Ledger: the three FLT offsets past the insertion point, and the
+    // player form stored length, all at their original file offsets.
+    var fltOffset = st.fltOffset;
+    writeUint32At(mutated, fltOffset + 0, st.flt.formIDArray + N);
+    writeUint32At(mutated, fltOffset + 4, st.flt.history + N);
+    writeUint32At(mutated, fltOffset + 16, st.flt.globalData2 + N);
+    writeLengthFieldAt(mutated, pf.lengthFieldOffset, pf.lengthFieldSize,
+      newLen);
+
+    // Verification gate. Every check must pass or nothing is returned.
+
+    // (a) Length grew by exactly the record length.
+    if (mutated.length !== before.length + N) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'mutated length is not the original length plus ' + N);
+    }
+
+    // (b) Byte-diff discipline: the suffix is the original suffix shifted
+    // by N, and the prefix is unchanged except in the allowed ranges.
+    if (!bytesEqualAt(mutated, insertionPoint + N, before, insertionPoint,
+        before.length - insertionPoint)) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'bytes after the insertion point changed');
+    }
+    var allowed = [
+      [fltOffset + 0, fltOffset + 4],
+      [fltOffset + 4, fltOffset + 8],
+      [fltOffset + 16, fltOffset + 20],
+      [pf.lengthFieldOffset, pf.lengthFieldOffset + pf.lengthFieldSize]
+    ];
+    for (var p = 0; p < insertionPoint; p++) {
+      if (mutated[p] === before[p]) continue;
+      var inAllowed = false;
+      for (var a = 0; a < allowed.length; a++) {
+        if (p >= allowed[a][0] && p < allowed[a][1]) { inAllowed = true; break; }
+      }
+      if (!inAllowed) {
+        throw new Error('FNVInventory.insertItem: verification failed, ' +
+          'unexpected byte change at offset ' + p);
+      }
+    }
+
+    // (c) Ledger read-back from the mutated bytes.
+    var fltBefore = [st.flt.formIDArray, st.flt.history, st.flt.globalData1,
+      st.flt.changeForms, st.flt.globalData2, st.flt.globalData1Count,
+      st.flt.globalData2Count, st.flt.changeFormCount];
+    var fltAfter = [];
+    for (var fi = 0; fi < 8; fi++) {
+      fltAfter.push(readUint32At(mutated, fltOffset + fi * 4));
+    }
+    var fltMoved = { 0: true, 1: true, 4: true };
+    for (var fj = 0; fj < 8; fj++) {
+      var expectedFlt = fltMoved[fj] ? fltBefore[fj] + N : fltBefore[fj];
+      if (fltAfter[fj] !== expectedFlt) {
+        throw new Error('FNVInventory.insertItem: verification failed, ' +
+          'File Location Table value ' + fj + ' is ' + fltAfter[fj] +
+          ', expected ' + expectedFlt);
+      }
+    }
+    if (readLengthFieldAt(mutated, pf.lengthFieldOffset,
+        pf.lengthFieldSize) !== newLen) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'player form length was not updated');
+    }
+
+    // (d) Full structural walk on a fresh parse of the mutated bytes.
+    var afterSave = Core.parseSave(mutated);
+    var stAfter = Core.inspectStructure(afterSave);
+    if (stAfter.walkEnd !== stAfter.flt.globalData2) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'mutated change form walk does not end at the mutated Global ' +
+        'Data Table 2 offset');
+    }
+    var pfAfter = stAfter.forms[pf.index];
+    if (!pfAfter || pfAfter.dataLength !== newLen ||
+        pfAfter.lengthSelector !== pf.lengthSelector ||
+        pfAfter.lengthFieldOffset !== pf.lengthFieldOffset) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'player form length, selector or field offset changed shape');
+    }
+
+    // (e) Header, load order, character values and the FormID table are
+    // all unchanged.
+    if (afterSave.name !== beforeSave.name ||
+        afterSave.location !== beforeSave.location ||
+        afterSave.karma !== beforeSave.karma ||
+        afterSave.time !== beforeSave.time ||
+        afterSave.level !== beforeSave.level) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'header fields changed');
+    }
+    if (!valuesEqual(afterSave.loadOrder, beforeSave.loadOrder) ||
+        !valuesEqual(afterSave.special, beforeSave.special) ||
+        !valuesEqual(afterSave.skills, beforeSave.skills) ||
+        !valuesEqual(afterSave.stats, beforeSave.stats) ||
+        afterSave.xp !== beforeSave.xp) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'load order or character values changed');
+    }
+    if (afterSave.formid.count !== beforeSave.formid.count ||
+        afterSave.formid.table.length !== beforeSave.formid.table.length) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'FormID table size changed');
+    }
+    for (var t = 0; t < beforeSave.formid.table.length; t++) {
+      if (afterSave.formid.table[t] !== beforeSave.formid.table[t]) {
+        throw new Error('FNVInventory.insertItem: verification failed, ' +
+          'FormID table entry ' + t + ' changed');
+      }
+    }
+
+    // (f) Inventory re-parse: every pre-existing record identical, and
+    // the last record is the new item.
+    var beforeItems = parseInventory(beforeSave);
+    var afterItems = parseInventory(afterSave);
+    if (afterItems.length !== beforeItems.length + 1) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'inventory count is ' + afterItems.length + ', expected ' +
+        (beforeItems.length + 1));
+    }
+    for (var bi = 0; bi < beforeItems.length; bi++) {
+      var bItem = beforeItems[bi];
+      var aItem = afterItems[bi];
+      if (!aItem || aItem.fid !== bItem.fid || aItem.sid !== bItem.sid ||
+          aItem.qty !== bItem.qty || aItem.condition !== bItem.condition) {
+        throw new Error('FNVInventory.insertItem: verification failed, ' +
+          'pre-existing inventory record ' + bi + ' changed');
+      }
+      var expectedOffset = bItem.offset >= insertionPoint
+        ? bItem.offset + N : bItem.offset;
+      if (aItem.offset !== expectedOffset) {
+        throw new Error('FNVInventory.insertItem: verification failed, ' +
+          'pre-existing inventory record ' + bi + ' moved unexpectedly');
+      }
+      if (!bytesEqualAt(afterSave.bytes, aItem.offset, before, bItem.offset,
+          bItem.length)) {
+        throw new Error('FNVInventory.insertItem: verification failed, ' +
+          'pre-existing inventory record ' + bi + ' bytes changed');
+      }
+    }
+    var last = afterItems[afterItems.length - 1];
+    if (!last || last.fid !== fid || last.sid !== sid || last.qty !== 1 ||
+        last.condition !== -1) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'the last inventory record is not the new item');
+    }
+    if (!bytesEqualAt(afterSave.bytes, last.offset, record, 0, record.length)) {
+      throw new Error('FNVInventory.insertItem: verification failed, ' +
+        'the new record bytes do not match the built record');
+    }
+
+    return {
+      bytes: mutated,
+      item: {
+        fid: fid,
+        sid: sid,
+        name: chosen.name,
+        type: chosen.type,
+        qty: 1,
+        condition: -1
+      },
+      recordLength: N,
+      insertionPoint: insertionPoint
+    };
+  }
+
   var api = {
     parseInventory: parseInventory,
     setItemQty: setItemQty,
@@ -393,7 +837,9 @@
     resolveNames: resolveNames,
     loadItemDb: loadItemDb,
     dbLookup: dbLookup,
-    fidHex: fidHex
+    fidHex: fidHex,
+    listInsertableItems: listInsertableItems,
+    insertItem: insertItem
   };
 
   if (typeof module !== 'undefined' && module.exports) {
