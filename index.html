@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FalloutNV VE - Web Raw Save Editor</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #17181a; color: #e8e8e8; line-height: 1.45; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.5rem; margin: 8px 0 4px; }
+  h2 { font-size: 1.15rem; margin: 0 0 10px; }
+  p { margin: 6px 0; }
+  .sub { color: #bdbdbd; }
+  .notice { background: #3a2f14; border: 1px solid #a9821f; border-radius: 8px; padding: 12px 14px; margin: 14px 0; }
+  .notice strong { color: #ffd75e; }
+  #dropzone { border: 2px dashed #6b6f76; border-radius: 10px; padding: 34px 16px; text-align: center; cursor: pointer; background: #1f2023; margin: 14px 0; }
+  #dropzone.drag { border-color: #7db4ff; background: #232a36; }
+  #dropzone p { margin: 4px 0; }
+  .message { border-radius: 8px; padding: 12px 14px; margin: 12px 0; display: none; white-space: pre-wrap; word-break: break-word; }
+  .message.error { display: block; background: #3d1d1d; border: 1px solid #a33; }
+  .message.info { display: block; background: #1d2f3d; border: 1px solid #39739e; }
+  section.card { background: #1f2023; border: 1px solid #33353a; border-radius: 10px; padding: 14px; margin: 14px 0; }
+  .summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; margin: 0; }
+  .summary dt { color: #9aa0a6; font-size: 0.85rem; }
+  .summary dd { margin: 0; font-weight: 600; word-break: break-word; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 16px; }
+  .field label { display: block; font-size: 0.9rem; color: #c9c9c9; margin-bottom: 3px; }
+  .field input { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #4a4d52; background: #121316; color: #fff; font-size: 1rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  th, td { text-align: left; padding: 6px; border-bottom: 1px solid #33353a; vertical-align: middle; }
+  th { color: #bdbdbd; }
+  td input { width: 100%; min-width: 70px; padding: 6px; border-radius: 6px; border: 1px solid #4a4d52; background: #121316; color: #fff; }
+  tr.changed td { background: #3a3418; }
+  .tablewrap { overflow-x: auto; }
+  .note { color: #bdbdbd; font-size: 0.9rem; }
+  button { background: #2f6fd0; color: #fff; border: 0; border-radius: 8px; padding: 12px 18px; font-size: 1rem; cursor: pointer; }
+  button.secondary { background: #3a3d42; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+  footer { color: #9aa0a6; font-size: 0.88rem; border-top: 1px solid #33353a; margin-top: 22px; padding-top: 12px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>FalloutNV VE - Web Raw Save Editor</h1>
+    <p class="sub">Edit raw Fallout: New Vegas savegame.dat files in your browser. Made for FNV-NX Switch saves.</p>
+  </header>
+
+  <div class="notice">
+    <strong>Experimental - back up your original save before editing.</strong>
+    <p>Edited saves can fail to load or behave unexpectedly. Keep an untouched copy of your original file somewhere safe before you change anything.</p>
+    <p>Everything runs in your browser, on this device. Your file is never uploaded anywhere.</p>
+  </div>
+
+  <div id="dropzone" role="button" tabindex="0" aria-label="Load a save file">
+    <p><strong>Drop your save file here</strong></p>
+    <p class="sub">or click to browse for it</p>
+    <p class="sub">Expected file: a raw savegame.dat (on the Switch SD card it is usually named save.dat)</p>
+  </div>
+  <input type="file" id="fileInput" class="hidden">
+
+  <div id="message" class="message" role="alert"></div>
+
+  <div id="editor" class="hidden">
+    <section class="card summary">
+      <h2>Character</h2>
+      <dl>
+        <div><dt>Name</dt><dd id="sumName">-</dd></div>
+        <div><dt>Location</dt><dd id="sumLocation">-</dd></div>
+        <div><dt>Level</dt><dd id="sumLevel">-</dd></div>
+        <div><dt>Play Time</dt><dd id="sumTime">-</dd></div>
+        <div><dt>Karma</dt><dd id="sumKarma">-</dd></div>
+      </dl>
+      <p class="note" id="sumFile"></p>
+      <div id="specialWarning" class="message error hidden" role="alert"></div>
+    </section>
+
+    <section class="card">
+      <h2>S.P.E.C.I.A.L.</h2>
+      <div class="grid" id="specialGrid"></div>
+    </section>
+
+    <section class="card">
+      <h2>Skills</h2>
+      <div class="grid" id="skillsGrid"></div>
+    </section>
+
+    <section class="card">
+      <h2>Stats</h2>
+      <div class="grid" id="statsGrid"></div>
+    </section>
+
+    <section class="card" id="inventorySection">
+      <h2>Inventory</h2>
+      <p class="note" id="inventoryNote">Loading inventory...</p>
+      <div class="tablewrap">
+        <table id="inventoryTable" class="hidden">
+          <thead><tr><th>Item</th><th>Type</th><th>Quantity</th><th>Condition</th></tr></thead>
+          <tbody id="inventoryBody"></tbody>
+        </table>
+      </div>
+      <p class="note" id="inventoryTrunc"></p>
+    </section>
+
+    <div class="actions">
+      <button type="button" id="downloadBtn">Download edited save</button>
+      <button type="button" id="resetBtn" class="secondary">Load another file</button>
+    </div>
+  </div>
+
+  <footer>
+    <p>Based on FalloutNV VE by Joseph Newing (synmuffin), web port from the StarkillerVv fork.</p>
+    <p>BSD-style license, non-commercial use only, see LICENSE.</p>
+    <p>This is a fan tool. It is not affiliated with Bethesda or Obsidian.</p>
+  </footer>
+</main>
+
+<script src="fnv-core.js"></script>
+<script src="fnv-inventory.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var SPECIAL_LABELS = ["Strength", "Perception", "Endurance", "Charisma", "Intelligence", "Agility", "Luck"];
+
+  var SKILL_FIELDS = [
+    ["barter", "Barter"],
+    ["energyWeapons", "Energy Weapons"],
+    ["explosives", "Explosives"],
+    ["guns", "Guns"],
+    ["lockpick", "Lockpick"],
+    ["medicine", "Medicine"],
+    ["melee", "Melee Weapons"],
+    ["repair", "Repair"],
+    ["science", "Science"],
+    ["sneak", "Sneak"],
+    ["speech", "Speech"],
+    ["survival", "Survival"],
+    ["unarmed", "Unarmed"]
+  ];
+
+  // XP first, then the 14 extra stats. Labels are the plain expansions of the
+  // C# form labels (WG, HP, AP, DR, Rad Res, Karma, Crit, Speed, Reload,
+  // Throw, Size, Hydration, Fatigue, DT) as listed in the page brief.
+  var STAT_FIELDS = [
+    ["xp", "XP"],
+    ["weight", "Carry Weight"],
+    ["hp", "Health (HP)"],
+    ["ap", "Action Points (AP)"],
+    ["damageResist", "Damage Resistance"],
+    ["radResist", "Radiation Resistance"],
+    ["karmaValue", "Karma"],
+    ["crit", "Critical Chance"],
+    ["speed", "Speed"],
+    ["reload", "Reload Speed"],
+    ["throw", "Throwing"],
+    ["size", "Player Size"],
+    ["h2o", "Dehydration (H2O)"],
+    ["sleep", "Sleep Deprivation"],
+    ["dt", "Damage Threshold (DT)"]
+  ];
+
+  var MAX_ROWS = 600;
+
+  var dropzone = document.getElementById("dropzone");
+  var fileInput = document.getElementById("fileInput");
+  var messageEl = document.getElementById("message");
+  var editorEl = document.getElementById("editor");
+  var inventorySection = document.getElementById("inventorySection");
+
+  var currentSave = null;
+  var currentFilename = "";
+  var currentItems = [];
+  var renderedItems = [];
+  var specialCorrupt = false;
+
+  function showMessage(text, kind) {
+    messageEl.textContent = text;
+    messageEl.className = "message " + (kind || "error");
+  }
+  function clearMessage() {
+    messageEl.textContent = "";
+    messageEl.className = "message";
+  }
+  function textOrDash(v) {
+    return (v === undefined || v === null || v === "") ? "-" : String(v);
+  }
+  function numVal(v) {
+    if (typeof v === "number" && isFinite(v)) return Math.trunc(v);
+    var n = Number(v);
+    return isFinite(n) ? Math.trunc(n) : 0;
+  }
+  function fidHex(fid) {
+    var n = Number(fid);
+    if (!isFinite(n)) return String(fid);
+    var s = (n >>> 0).toString(16).toUpperCase();
+    while (s.length < 8) s = "0" + s;
+    return "0x" + s;
+  }
+
+  function makeField(container, id, label, value) {
+    var wrap = document.createElement("div");
+    wrap.className = "field";
+    var lab = document.createElement("label");
+    lab.setAttribute("for", id);
+    lab.textContent = label;
+    var input = document.createElement("input");
+    input.type = "number";
+    input.id = id;
+    input.value = value;
+    input.step = "any";
+    wrap.appendChild(lab);
+    wrap.appendChild(input);
+    container.appendChild(wrap);
+    return input;
+  }
+
+  function buildEditor(save) {
+    document.getElementById("sumName").textContent = textOrDash(save.name);
+    document.getElementById("sumLocation").textContent = textOrDash(save.location);
+    document.getElementById("sumLevel").textContent = textOrDash(save.level);
+    document.getElementById("sumTime").textContent = textOrDash(save.time);
+    document.getElementById("sumKarma").textContent = textOrDash(save.karma);
+    document.getElementById("sumFile").textContent = "File: " + currentFilename;
+
+    var sg = document.getElementById("specialGrid");
+    sg.innerHTML = "";
+    var special = save.special || [];
+    // Mirror C# load_stats: any SPECIAL value over 10 means the SPECIAL
+    // data looks corrupt or missing, so SPECIAL editing is disabled while
+    // the rest of the save still loads and can be edited.
+    specialCorrupt = false;
+    for (var ci = 0; ci < 7; ci++) {
+      if (Number(special[ci]) > 10) specialCorrupt = true;
+    }
+    var specialWarning = document.getElementById("specialWarning");
+    if (specialCorrupt) {
+      specialWarning.textContent = "Warning: the S.P.E.C.I.A.L. data in this save looks corrupt or missing. S.P.E.C.I.A.L. editing is disabled for this save. Everything else can still be edited and downloaded.";
+      specialWarning.classList.remove("hidden");
+    } else {
+      specialWarning.textContent = "";
+      specialWarning.classList.add("hidden");
+    }
+    for (var i = 0; i < 7; i++) {
+      var specialInput = makeField(sg, "special-" + i, SPECIAL_LABELS[i], numVal(special[i]));
+      if (specialCorrupt) specialInput.disabled = true;
+    }
+
+    var kg = document.getElementById("skillsGrid");
+    kg.innerHTML = "";
+    var skills = save.skills || {};
+    SKILL_FIELDS.forEach(function (f) {
+      makeField(kg, "skill-" + f[0], f[1], numVal(skills[f[0]]));
+    });
+
+    var tg = document.getElementById("statsGrid");
+    tg.innerHTML = "";
+    var stats = save.stats || {};
+    STAT_FIELDS.forEach(function (f) {
+      var v = (f[0] === "xp") ? save.xp : stats[f[0]];
+      makeField(tg, "stat-" + f[0], f[1], numVal(v));
+    });
+
+    editorEl.classList.remove("hidden");
+  }
+
+  function renderInventory(items, namesLoaded) {
+    var note = document.getElementById("inventoryNote");
+    var table = document.getElementById("inventoryTable");
+    var body = document.getElementById("inventoryBody");
+    var trunc = document.getElementById("inventoryTrunc");
+    body.innerHTML = "";
+    trunc.textContent = "";
+    renderedItems = items.slice(0, MAX_ROWS);
+
+    if (!items.length) {
+      note.textContent = "No inventory items were found in this save.";
+      table.classList.add("hidden");
+      return;
+    }
+    if (namesLoaded) {
+      note.textContent = items.length + " item(s) found. Change a quantity or condition, then download the edited save.";
+    } else {
+      note.textContent = "Item names could not be loaded (itemdb.json was unavailable), so items are shown by FormID. Quantities and conditions can still be edited by FormID.";
+    }
+
+    renderedItems.forEach(function (item, rowIdx) {
+      var tr = document.createElement("tr");
+      var nameTd = document.createElement("td");
+      nameTd.textContent = item.name ? String(item.name) : fidHex(item.fid);
+      if (item.name) {
+        var fidSpan = document.createElement("span");
+        fidSpan.className = "note";
+        fidSpan.textContent = " (" + fidHex(item.fid) + ")";
+        nameTd.appendChild(fidSpan);
+      }
+      var typeTd = document.createElement("td");
+      typeTd.textContent = item.type ? String(item.type) : "-";
+
+      var qtyTd = document.createElement("td");
+      var qty = document.createElement("input");
+      qty.type = "number";
+      qty.min = "0";
+      qty.step = "1";
+      qty.value = numVal(item.qty);
+      qty.setAttribute("data-row", String(rowIdx));
+      qty.setAttribute("data-kind", "qty");
+      // A qty of -1 means this record has no quantity field (C# disables
+      // the Qty button in that case), so the input is not editable.
+      if (item.qty === -1) qty.disabled = true;
+      qtyTd.appendChild(qty);
+
+      var cndTd = document.createElement("td");
+      var cnd = document.createElement("input");
+      cnd.type = "number";
+      cnd.step = "1";
+      if (typeof item.condition === "number" && isFinite(item.condition)) cnd.value = item.condition;
+      cnd.setAttribute("data-row", String(rowIdx));
+      cnd.setAttribute("data-kind", "condition");
+      // A condition of -1 means this record has no condition field (C#
+      // disables the CND button in that case), so the input is not editable.
+      if (item.condition === -1) cnd.disabled = true;
+      cndTd.appendChild(cnd);
+
+      function mark() { tr.classList.add("changed"); }
+      if (item.qty !== -1) {
+        qty.addEventListener("change", mark);
+        qty.addEventListener("input", mark);
+      }
+      if (item.condition !== -1) {
+        cnd.addEventListener("change", mark);
+        cnd.addEventListener("input", mark);
+      }
+
+      tr.appendChild(nameTd);
+      tr.appendChild(typeTd);
+      tr.appendChild(qtyTd);
+      tr.appendChild(cndTd);
+      body.appendChild(tr);
+    });
+
+    table.classList.remove("hidden");
+    if (items.length > MAX_ROWS) {
+      trunc.textContent = "Showing the first " + MAX_ROWS + " of " + items.length + " items. The rest are left unchanged.";
+    }
+  }
+
+  function loadInventory(save) {
+    currentItems = [];
+    renderedItems = [];
+    if (!window.FNVInventory || typeof window.FNVInventory.parseInventory !== "function") {
+      inventorySection.classList.add("hidden");
+      return;
+    }
+    inventorySection.classList.remove("hidden");
+    document.getElementById("inventoryNote").textContent = "Loading inventory...";
+
+    var items;
+    try {
+      items = window.FNVInventory.parseInventory(save) || [];
+    } catch (e) {
+      document.getElementById("inventoryNote").textContent = "Inventory could not be read: " + (e && e.message ? e.message : String(e));
+      document.getElementById("inventoryTable").classList.add("hidden");
+      return;
+    }
+    currentItems = items;
+
+    // itemdb.json is fetched lazily, only now that a save is loaded. The page
+    // must keep working if this fails: items fall back to FormID display.
+    fetch("itemdb.json").then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    }).then(function (db) {
+      var namesLoaded = false;
+      try {
+        if (db && typeof window.FNVInventory.resolveNames === "function") {
+          window.FNVInventory.resolveNames(currentItems, save, db);
+          namesLoaded = currentItems.some(function (it) { return !!it.name; });
+        }
+      } catch (e) { namesLoaded = false; }
+      renderInventory(currentItems, namesLoaded);
+    }).catch(function () {
+      renderInventory(currentItems, false);
+    });
+  }
+
+  function resetAll() {
+    currentSave = null;
+    currentFilename = "";
+    currentItems = [];
+    renderedItems = [];
+    specialCorrupt = false;
+    editorEl.classList.add("hidden");
+    fileInput.value = "";
+    clearMessage();
+    dropzone.classList.remove("hidden");
+  }
+
+  function handleFile(file) {
+    if (!file) return;
+    clearMessage();
+    editorEl.classList.add("hidden");
+
+    if (!window.FNVCore || typeof window.FNVCore.detectKind !== "function" || typeof window.FNVCore.parseSave !== "function") {
+      showMessage("The save parser (fnv-core.js) did not load, so no file can be read. Make sure fnv-core.js sits next to this page and reload.", "error");
+      return;
+    }
+
+    currentFilename = file.name || "savegame.dat";
+    var reader = new FileReader();
+    reader.onerror = function () {
+      showMessage("The file could not be read: " + (reader.error ? reader.error.message : "unknown read error"), "error");
+    };
+    reader.onload = function () {
+      var bytes;
+      try {
+        bytes = new Uint8Array(reader.result);
+      } catch (e) {
+        showMessage("The file could not be read: " + e.message, "error");
+        return;
+      }
+      var kind;
+      try {
+        kind = window.FNVCore.detectKind(bytes);
+      } catch (e) {
+        showMessage("The file could not be checked: " + (e && e.message ? e.message : String(e)), "error");
+        return;
+      }
+      if (kind === "stfs") {
+        showMessage("This file is an Xbox 360 container (STFS), not a raw save. This editor needs the raw savegame.dat inside it. Extract savegame.dat from the container first, for example with Horizon, then drop that extracted file here.", "info");
+        return;
+      }
+      if (kind !== "raw") {
+        showMessage("This file is not a Fallout: New Vegas savegame.dat. A raw save must start with FO3SAVEGAME. Check that you picked the right file.", "error");
+        return;
+      }
+      var save;
+      try {
+        save = window.FNVCore.parseSave(bytes);
+      } catch (e) {
+        showMessage("This save could not be parsed: " + (e && e.message ? e.message : String(e)), "error");
+        return;
+      }
+      if (!save) {
+        showMessage("This save could not be parsed: the parser returned no data.", "error");
+        return;
+      }
+      currentSave = save;
+      buildEditor(save);
+      loadInventory(save);
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  dropzone.addEventListener("click", function () { fileInput.click(); });
+  dropzone.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); }
+  });
+  fileInput.addEventListener("change", function () {
+    if (fileInput.files && fileInput.files[0]) handleFile(fileInput.files[0]);
+  });
+  ["dragenter", "dragover"].forEach(function (ev) {
+    dropzone.addEventListener(ev, function (e) { e.preventDefault(); dropzone.classList.add("drag"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    dropzone.addEventListener(ev, function (e) { e.preventDefault(); dropzone.classList.remove("drag"); });
+  });
+  dropzone.addEventListener("drop", function (e) {
+    var files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files[0]) handleFile(files[0]);
+  });
+  document.addEventListener("dragover", function (e) { e.preventDefault(); });
+  document.addEventListener("drop", function (e) { e.preventDefault(); });
+
+  document.getElementById("resetBtn").addEventListener("click", resetAll);
+
+  document.getElementById("downloadBtn").addEventListener("click", function () {
+    if (!currentSave) return;
+    try {
+      var special = null;
+      if (!specialCorrupt) {
+        special = [];
+        for (var i = 0; i < 7; i++) {
+          special.push(numVal(document.getElementById("special-" + i).value));
+        }
+      }
+      var skills = {};
+      SKILL_FIELDS.forEach(function (f) {
+        skills[f[0]] = numVal(document.getElementById("skill-" + f[0]).value);
+      });
+      var stats = {};
+      var xp = 0;
+      STAT_FIELDS.forEach(function (f) {
+        var v = numVal(document.getElementById("stat-" + f[0]).value);
+        if (f[0] === "xp") xp = v; else stats[f[0]] = v;
+      });
+
+      var edits = { skills: skills, stats: stats, xp: xp };
+      // When the SPECIAL data looked corrupt, special is excluded from the
+      // edits entirely so the original SPECIAL bytes are written back
+      // unchanged; the disabled inputs are never read.
+      if (special !== null) edits.special = special;
+
+      // Mirror the edits onto the save object as well, so the values are
+      // present whichever shape applyEdits reads.
+      if (special !== null) currentSave.special = special.slice();
+      currentSave.skills = skills;
+      currentSave.stats = stats;
+      currentSave.xp = xp;
+
+      if (typeof window.FNVCore.applyEdits === "function") {
+        window.FNVCore.applyEdits(currentSave, edits);
+      }
+
+      // Inventory edits, collected at download time from the rendered rows.
+      var failedWrites = [];
+      if (window.FNVInventory && renderedItems.length) {
+        var inputs = document.querySelectorAll("#inventoryBody input");
+        var byRow = {};
+        inputs.forEach(function (inp) {
+          var r = inp.getAttribute("data-row");
+          if (!byRow[r]) byRow[r] = {};
+          byRow[r][inp.getAttribute("data-kind")] = inp.value;
+        });
+        Object.keys(byRow).forEach(function (r) {
+          var item = renderedItems[Number(r)];
+          if (!item) return;
+          var vals = byRow[r];
+          var displayName = item.name ? String(item.name) : fidHex(item.fid);
+          // Sentinel items are never written: qty -1 and condition -1 mean
+          // the record has no such field.
+          if (item.qty !== -1 && vals.qty !== undefined && typeof window.FNVInventory.setItemQty === "function") {
+            var q = parseInt(vals.qty, 10);
+            if (isFinite(q) && q !== numVal(item.qty)) {
+              if (window.FNVInventory.setItemQty(currentSave, item, q) === false && failedWrites.indexOf(displayName) === -1) failedWrites.push(displayName);
+            }
+          }
+          if (item.condition !== -1 && vals.condition !== undefined && typeof window.FNVInventory.setItemCondition === "function") {
+            // Condition is written as an integer only, like the C# int.Parse path.
+            var c = Math.trunc(Number(vals.condition));
+            if (isFinite(c) && c !== Math.trunc(Number(item.condition))) {
+              if (window.FNVInventory.setItemCondition(currentSave, item, c) === false && failedWrites.indexOf(displayName) === -1) failedWrites.push(displayName);
+            }
+          }
+        });
+      }
+
+      if (failedWrites.length) {
+        showMessage("Warning: the following inventory edit(s) were NOT applied, because no write landed for them: " + failedWrites.join(", ") + ". The rest of your edits are in the downloaded file.", "error");
+      }
+
+      var out = window.FNVCore.serializeSave(currentSave);
+      var blob = new Blob([out], { type: "application/octet-stream" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = currentFilename || "savegame.dat";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    } catch (e) {
+      showMessage("The edited save could not be built: " + (e && e.message ? e.message : String(e)), "error");
+    }
+  });
+})();
+</script>
+</body>
+</html>
